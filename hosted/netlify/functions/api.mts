@@ -6,10 +6,14 @@ import type { Config, Context } from "@netlify/functions";
 import QRCode from "qrcode";
 import { HOMES, SETTINGS } from "../../lib/homes.generated.mjs";
 import { PROPERTY, overlay, toHome } from "../../lib/sanity-map.mjs";
+import { currentBooking, fetchBookings, firstName, localNow } from "../../lib/uplisting.mjs";
 
 const API_VERSION = "2024-06-01";
 const TV_PROJECT = "p0aigdqj";   // Sanity project "Guest TV": tvHome and guestVideo documents
 const TV_DATASET = "production";
+const WEB_PROJECT = "owyw3r12";   // the sosstays.com website's Sanity project (public, read only): the shop's products
+const WEB_DATASET = "production";
+const SHOP_URL = "https://sosstays.com/shop";
 
 type Json = Record<string, any>;
 const cache = new Map<string, { at: number; data: any }>();
@@ -48,14 +52,17 @@ function todayIn(tz: string) {
   }
 }
 
-/** The welcome video for this home today: one made for the guest who is staying, else the default. */
-async function videoFor(id: string, today: string) {
+/**
+ * The welcome video for this home today: one made for the guest who is staying, else the default.
+ * `videoHome` is the home whose default video this one shows (a room shares its property's video).
+ */
+async function videoFor(id: string, videoHome: string, today: string) {
   const token = Netlify.env.get("SANITY_TV_READ_TOKEN") || undefined;
-  const r = await cached("tv:" + id + ":" + today, 60, () => groq(TV_PROJECT, TV_DATASET, `{
-    "home": *[_type == "tvHome" && homeId == $id][0]{videoSound, videoEvery, "video": defaultVideo.asset->{_id, url}},
+  const r = await cached("tv:" + id + ":" + videoHome + ":" + today, 60, () => groq(TV_PROJECT, TV_DATASET, `{
+    "home": *[_type == "tvHome" && homeId == $videoHome][0]{videoSound, videoEvery, "video": defaultVideo.asset->{_id, url}},
     "guest": *[_type == "guestVideo" && home->homeId == $id && from <= $today && to >= $today] | order(from desc)[0]{
-      guestName, from, to, message, "video": video.asset->{_id, url}}
-  }`, { id, today }, token), null as any);
+      _id, guestName, from, to, message, popupEnabled, occasion, wishHeadline, hostNote, "video": video.asset->{_id, url}}
+  }`, { id, videoHome, today }, token), null as any);
   const home = (r && r.home) || {}, guest = (r && r.guest) || null;
   const asset = (guest && guest.video) || home.video;
   return {
@@ -65,6 +72,42 @@ async function videoFor(id: string, today: string) {
       sound: home.videoSound !== false, every: home.videoEvery || "day",
     } : null,
   };
+}
+
+/**
+ * The shop items to show on this home's TV: the website's products that are enabled and offered as an
+ * add-on at this property ("shop_property" in home.json is the property's slug on the website). Edit
+ * them in the website's Studio and the TV follows within 10 minutes. Failure or none: no Shop button.
+ */
+async function shopFor(h: Json): Promise<any[]> {
+  const slug = h.shop_property;
+  if (!slug) return [];
+  const items = await cached("shop:" + slug, 600, async () => {
+    const r = await groq(WEB_PROJECT, WEB_DATASET, `*[_type == "shopProduct" && enabled == true && offerAsAddOn == true &&
+      $slug in addOnProperties[]->slug.current] | order(kind desc, price asc){
+      name, kind, tagline, badge, price, unit, shortDescription, "image": image.asset->url}`, { slug });
+    return (r || []).map((x: Json) => ({ ...x, name: String(x.name || "").trim(), price: Number(x.price) || 0 }));
+  }, [] as any[]);
+  return items;
+}
+
+/**
+ * First name of whoever is staying in this room now, from Uplisting ("uplisting": {"property": <id>}
+ * in home.json), or "". Needs UPLISTING_API_KEY in Netlify. Any failure gives "" (the generic welcome)
+ * and the last good answer is kept for 10 minutes, so Uplisting being down never blanks the screen.
+ */
+async function uplistingGuest(home: Json, tz: string): Promise<{ name: string; since: string }> {
+  const none = { name: "", since: "" };
+  const prop = home.uplisting && home.uplisting.property;
+  const key = Netlify.env.get("UPLISTING_API_KEY");
+  if (!prop || !key) return none;
+  const { date, time } = localNow(tz);
+  const b = await cached("up:" + prop + ":" + date, 600, async () => {
+    const { bookings } = await fetchBookings(prop, key, date);
+    return bookings;
+  }, [] as any[]);
+  const cur = currentBooking(b, date, time, home.uplisting.departure || "11:00", home.uplisting.arrival || "15:00");
+  return cur ? { name: firstName(cur.guest_name), since: cur.check_in } : none;
 }
 
 async function state(id: string, origin: string) {
@@ -79,11 +122,26 @@ async function state(id: string, origin: string) {
   }, null as any);
   const { home: h, guide: g } = overlay(base.home, base.guide || {}, mapped);
   const tz = (h.weather || {}).tz || ((SETTINGS as Json).weather || {}).tz || "UTC";
-  const tv = await videoFor(id, todayIn(tz));
+  const tv = await videoFor(id, h.video_home || id, todayIn(tz));
   const guestRoom = h.mode === "guest";
-  // No booking feed here yet: the welcome, Wi-Fi and guide always show ("stay_open" in home.json).
-  // A guest welcome in Sanity adds the guest's first name for their dates.
-  const stay = { phase: "open", guest: (tv.guest && tv.guest.guestName) || "", active: true };
+  // The welcome, Wi-Fi and guide always show ("stay_open" in home.json). The guest's first name comes
+  // from a Guest welcome in Sanity for their dates, else from the booking in Uplisting (if this home
+  // names an Uplisting property).
+  const shopItems = await shopFor(h);
+  const booked = (tv.guest && tv.guest.guestName) ? { name: "", since: "" } : await uplistingGuest(h, tz);
+  // "since" is when this stay began: the page plays the welcome video once per stay
+  // A host note and wishes (birthday, anniversary...) from the Guest welcome in Sanity. Not before check-in
+  // time on arrival day, so a cleaner switching the TV on at noon does not use up the guest's pop-up.
+  let celebration: Json | null = null;
+  const cg = tv.guest as Json | null;
+  if (cg && cg.popupEnabled && (cg.hostNote || cg.wishHeadline)) {
+    const nowL = localNow(tz);
+    const early = cg.from === nowL.date && nowL.time < String(h.checkin || "15:00").slice(0, 5);
+    if (!early) celebration = { id: cg._id, occasion: cg.occasion || "note", headline: cg.wishHeadline || "", note: cg.hostNote || "" };
+  }
+  if (!celebration && h.demo_celebration) celebration = h.demo_celebration;   // a fixed note in home.json, to try the pop-up without Sanity
+  const stay = { phase: "open", guest: (tv.guest && tv.guest.guestName) || booked.name, active: true,
+    since: (tv.guest && tv.guest.guestName ? tv.guest.from : booked.since) || "" };
   return {
     id, mode: h.mode || "stay", demo: false, name: h.name, kind: h.kind, host: h.host,
     photos: h.photos || {}, scene: h.scene || {}, stay, checkin: h.checkin, checkout_time: h.checkout,
@@ -91,9 +149,18 @@ async function state(id: string, origin: string) {
     welcome: (tv.guest && tv.guest.message) || g.welcome || "",
     rules: guestRoom ? [] : g.rules || [], howto: g.howto || [], local: g.local || [],
     checkout: guestRoom ? {} : g.checkout || {}, emergency: g.emergency || [], notes: h.notes || [],
-    phone_url: `${origin}/p/?home=${id}`, address: h.address, whatsapp: h.whatsapp,
+    // the QR on the TV opens the property's Concierge ("concierge_url" in home.json), else our own phone page
+    phone_url: h.concierge_url || `${origin}/p/?home=${id}`, has_concierge: !!h.concierge_url,
+    celebration: celebration && { ...celebration, name: stay.guest },
+    shop: shopItems.length ? { items: shopItems, url: h.shop_url || SHOP_URL } : null,
+    late_checkout_fee: h.late_checkout_fee === undefined ? 30 : h.late_checkout_fee,
+    room: h.room || "",
+    concierge_offer: h.concierge_offer === undefined ? "10% off your next stay" : h.concierge_offer,
+    address: h.address, whatsapp: h.whatsapp,
     brand, has_climate: false, remote_url: null, video: tv.video, hosted: true,
-    homes: Object.entries(HOMES as Json).map(([i, x]: [string, any]) => ({ id: i, name: x.home.name || i })),
+    // a room that shows a guest's name keeps its unguessable address out of this list
+    homes: Object.entries(HOMES as Json).filter(([, x]: [string, any]) => !x.home.uplisting)
+      .map(([i, x]: [string, any]) => ({ id: i, name: x.home.name || i })),
   };
 }
 
@@ -136,12 +203,32 @@ export default async (req: Request, _context: Context) => {
   const path = url.pathname.replace(/\/+$/, "");
   const id = url.searchParams.get("home") || (SETTINGS as Json).default_home;
 
-  if (path === "/api/health") {   // is the Guest TV project readable from here? (says yes or why not, never the token)
+  // The couch-tv app on the TV calls /api/health when it wakes, with a 1.5 s timeout, and shows its own
+  // built-in home (and tries again a minute later) if that is slow. So the plain address must answer at
+  // once, with no outbound call (and the site serves it as a static file, see build.mjs). The real
+  // checks are at /api/diag.
+  if (path === "/api/health") return json({ ok: true, hosted: true });
+  if (path === "/api/diag") {   // is the Guest TV project readable from here? (says yes or why not, never the token)
     let tv = "ok";
     try {
       await groq(TV_PROJECT, TV_DATASET, 'count(*[_type == "tvHome"])', {}, Netlify.env.get("SANITY_TV_READ_TOKEN") || undefined);
     } catch (e) { tv = String(e); }
-    return json({ ok: tv === "ok", hosted: true, token: !!Netlify.env.get("SANITY_TV_READ_TOKEN"), guest_tv: tv });
+    // Uplisting: says whether the key works and which route answered, never the key or any guest
+    let uplisting = "not used";
+    const withUp = Object.values(HOMES as Json).find((x: any) => x.home.uplisting && x.home.uplisting.property);
+    if (withUp) {
+      const key = Netlify.env.get("UPLISTING_API_KEY");
+      if (!key) uplisting = "no key set";
+      else {
+        try {
+          const r = await fetchBookings(withUp.home.uplisting.property, key, localNow("Europe/Dublin").date);
+          // field NAMES of the first booking (never values), so a format surprise can be seen from here
+          const first = (r.bookings[0] && (r.bookings[0].attributes || r.bookings[0])) || {};
+          uplisting = "ok (" + r.route + " route; fields: " + Object.keys(first).slice(0, 30).join(",") + ")";
+        } catch (e) { uplisting = String(e); }
+      }
+    }
+    return json({ ok: tv === "ok", hosted: true, token: !!Netlify.env.get("SANITY_TV_READ_TOKEN"), guest_tv: tv, uplisting });
   }
   if (path === "/api/log") {   // the TV page reports its own script errors here (TVs have no console to look at)
     if (req.method === "POST") console.log("tv page:", (await req.text()).slice(0, 600));
@@ -160,7 +247,15 @@ export default async (req: Request, _context: Context) => {
     const what = url.searchParams.get("what");
     if (what === "remote") return json({ error: "no remote here" }, 404);
     if (what === "wifi" && !(s.wifi && s.wifi.ssid)) return json({ error: "no wifi now" }, 404);
-    const svg = await QRCode.toString(what === "wifi" ? wifiQr(s.wifi) : s.phone_url,
+    if ((what === "whatsapp" || what === "help") && !s.whatsapp) return json({ error: "no whatsapp number" }, 404);
+    if (what === "shop" && !s.shop) return json({ error: "no shop here" }, 404);
+    // WhatsApp opens a chat with the host, with the property (and room) already typed in
+    const where = `${s.name}${s.room ? " (" + s.room + ")" : ""}`;
+    const waText = what === "help" ? `Hi SOS Stays! I need a hand at ${where}.` : `Hi SOS Stays! Could I request a late check-out at ${where}?`;
+    const target = what === "wifi" ? wifiQr(s.wifi)
+      : what === "whatsapp" || what === "help" ? `https://wa.me/${String(s.whatsapp).replace(/\D/g, "")}?text=${encodeURIComponent(waText)}`
+      : what === "shop" ? s.shop.url : s.phone_url;
+    const svg = await QRCode.toString(target,
       { type: "svg", errorCorrectionLevel: "M", margin: 2, color: { dark: "#111111", light: "#ffffff" } });
     return new Response(svg, { headers: { "Content-Type": "image/svg+xml", "Cache-Control": "no-store" } });
   }
