@@ -5,6 +5,8 @@
   "name": "Rathescar Grove",
   "kind": "Guest house in the Boyne Valley",
   "host": "SOS Stays",
+  "shop_property": "rathescar-grove-guest-house",
+  "concierge_url": "https://rathescarguest.sosstays.com/",
   "sanity": {
     "property": "fe54286a-ad4b-493c-b178-e69553641db5"
   },

@@ -5,6 +5,7 @@
   "name": "Tinnashrule Farm Lodge",
   "kind": "Farm lodge near Ferns, Co. Wexford",
   "host": "SOS Stays",
+  "shop_property": "tinnashrule-farm-lodge",
   "sanity": {
     "property": "df458039-2ad0-47c1-bb2c-de855b68346f"
   },

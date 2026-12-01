@@ -11,6 +11,9 @@ import { currentBooking, fetchBookings, firstName, localNow } from "../../lib/up
 const API_VERSION = "2024-06-01";
 const TV_PROJECT = "p0aigdqj";   // Sanity project "Guest TV": tvHome and guestVideo documents
 const TV_DATASET = "production";
+const WEB_PROJECT = "owyw3r12";   // the sosstays.com website's Sanity project (public, read only): the shop's products
+const WEB_DATASET = "production";
+const SHOP_URL = "https://sosstays.com/shop";
 
 type Json = Record<string, any>;
 const cache = new Map<string, { at: number; data: any }>();
@@ -58,7 +61,7 @@ async function videoFor(id: string, videoHome: string, today: string) {
   const r = await cached("tv:" + id + ":" + videoHome + ":" + today, 60, () => groq(TV_PROJECT, TV_DATASET, `{
     "home": *[_type == "tvHome" && homeId == $videoHome][0]{videoSound, videoEvery, "video": defaultVideo.asset->{_id, url}},
     "guest": *[_type == "guestVideo" && home->homeId == $id && from <= $today && to >= $today] | order(from desc)[0]{
-      guestName, from, to, message, "video": video.asset->{_id, url}}
+      _id, guestName, from, to, message, popupEnabled, occasion, wishHeadline, hostNote, "video": video.asset->{_id, url}}
   }`, { id, videoHome, today }, token), null as any);
   const home = (r && r.home) || {}, guest = (r && r.guest) || null;
   const asset = (guest && guest.video) || home.video;
@@ -69,6 +72,23 @@ async function videoFor(id: string, videoHome: string, today: string) {
       sound: home.videoSound !== false, every: home.videoEvery || "day",
     } : null,
   };
+}
+
+/**
+ * The shop items to show on this home's TV: the website's products that are enabled and offered as an
+ * add-on at this property ("shop_property" in home.json is the property's slug on the website). Edit
+ * them in the website's Studio and the TV follows within 10 minutes. Failure or none: no Shop button.
+ */
+async function shopFor(h: Json): Promise<any[]> {
+  const slug = h.shop_property;
+  if (!slug) return [];
+  const items = await cached("shop:" + slug, 600, async () => {
+    const r = await groq(WEB_PROJECT, WEB_DATASET, `*[_type == "shopProduct" && enabled == true && offerAsAddOn == true &&
+      $slug in addOnProperties[]->slug.current] | order(kind desc, price asc){
+      name, kind, tagline, badge, price, unit, shortDescription, "image": image.asset->url}`, { slug });
+    return (r || []).map((x: Json) => ({ ...x, name: String(x.name || "").trim(), price: Number(x.price) || 0 }));
+  }, [] as any[]);
+  return items;
 }
 
 /**
@@ -107,8 +127,18 @@ async function state(id: string, origin: string) {
   // The welcome, Wi-Fi and guide always show ("stay_open" in home.json). The guest's first name comes
   // from a Guest welcome in Sanity for their dates, else from the booking in Uplisting (if this home
   // names an Uplisting property).
+  const shopItems = await shopFor(h);
   const booked = (tv.guest && tv.guest.guestName) ? { name: "", since: "" } : await uplistingGuest(h, tz);
   // "since" is when this stay began: the page plays the welcome video once per stay
+  // A host note and wishes (birthday, anniversary...) from the Guest welcome in Sanity. Not before check-in
+  // time on arrival day, so a cleaner switching the TV on at noon does not use up the guest's pop-up.
+  let celebration: Json | null = null;
+  const cg = tv.guest as Json | null;
+  if (cg && cg.popupEnabled && (cg.hostNote || cg.wishHeadline)) {
+    const nowL = localNow(tz);
+    const early = cg.from === nowL.date && nowL.time < String(h.checkin || "15:00").slice(0, 5);
+    if (!early) celebration = { id: cg._id, occasion: cg.occasion || "note", headline: cg.wishHeadline || "", note: cg.hostNote || "" };
+  }
   const stay = { phase: "open", guest: (tv.guest && tv.guest.guestName) || booked.name, active: true,
     since: (tv.guest && tv.guest.guestName ? tv.guest.from : booked.since) || "" };
   return {
@@ -118,7 +148,14 @@ async function state(id: string, origin: string) {
     welcome: (tv.guest && tv.guest.message) || g.welcome || "",
     rules: guestRoom ? [] : g.rules || [], howto: g.howto || [], local: g.local || [],
     checkout: guestRoom ? {} : g.checkout || {}, emergency: g.emergency || [], notes: h.notes || [],
-    phone_url: `${origin}/p/?home=${id}`, address: h.address, whatsapp: h.whatsapp,
+    // the QR on the TV opens the property's Concierge ("concierge_url" in home.json), else our own phone page
+    phone_url: h.concierge_url || `${origin}/p/?home=${id}`, has_concierge: !!h.concierge_url,
+    celebration: celebration && { ...celebration, name: stay.guest },
+    shop: shopItems.length ? { items: shopItems, url: h.shop_url || SHOP_URL } : null,
+    late_checkout_fee: h.late_checkout_fee === undefined ? 30 : h.late_checkout_fee,
+    room: h.room || "",
+    concierge_offer: h.concierge_offer === undefined ? "10% off your next stay" : h.concierge_offer,
+    address: h.address, whatsapp: h.whatsapp,
     brand, has_climate: false, remote_url: null, video: tv.video, hosted: true,
     // a room that shows a guest's name keeps its unguessable address out of this list
     homes: Object.entries(HOMES as Json).filter(([, x]: [string, any]) => !x.home.uplisting)
@@ -209,7 +246,15 @@ export default async (req: Request, _context: Context) => {
     const what = url.searchParams.get("what");
     if (what === "remote") return json({ error: "no remote here" }, 404);
     if (what === "wifi" && !(s.wifi && s.wifi.ssid)) return json({ error: "no wifi now" }, 404);
-    const svg = await QRCode.toString(what === "wifi" ? wifiQr(s.wifi) : s.phone_url,
+    if ((what === "whatsapp" || what === "help") && !s.whatsapp) return json({ error: "no whatsapp number" }, 404);
+    if (what === "shop" && !s.shop) return json({ error: "no shop here" }, 404);
+    // WhatsApp opens a chat with the host, with the property (and room) already typed in
+    const where = `${s.name}${s.room ? " (" + s.room + ")" : ""}`;
+    const waText = what === "help" ? `Hi SOS Stays! I need a hand at ${where}.` : `Hi SOS Stays! Could I request a late check-out at ${where}?`;
+    const target = what === "wifi" ? wifiQr(s.wifi)
+      : what === "whatsapp" || what === "help" ? `https://wa.me/${String(s.whatsapp).replace(/\D/g, "")}?text=${encodeURIComponent(waText)}`
+      : what === "shop" ? s.shop.url : s.phone_url;
+    const svg = await QRCode.toString(target,
       { type: "svg", errorCorrectionLevel: "M", margin: 2, color: { dark: "#111111", light: "#ffffff" } });
     return new Response(svg, { headers: { "Content-Type": "image/svg+xml", "Cache-Control": "no-store" } });
   }

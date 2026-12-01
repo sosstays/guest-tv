@@ -25,9 +25,24 @@
   </div>
   <div class="phone-chip glass" id="phone-chip">
     <div class="step" id="wifi-step"><div class="qr" id="wifi-qr"></div><span>1 · Join the Wi-Fi</span></div>
-    <div class="step"><div class="qr" id="phone-qr"></div><span id="phone-what">2 · Guest remote</span></div>
+    <div class="step" id="phone-step"><div class="qr" id="phone-qr"></div><span id="phone-what">2 · Guest remote</span></div>
+    <div class="cta" id="cta" style="display:none">
+      <b id="cta-title">Access the concierge on your phone</b>
+      <i class="offer" id="cta-offer"></i>
+      <em class="point">Join to get your code by email</em>
+    </div>
   </div>
 </header>
+
+<!-- a small prompt on the home screen: guests may not know the remote moves around it. It hides once they press
+     a button, and comes back when the screen has rested and wakes again. -->
+<div class="nav-hint" id="nav-hint" aria-hidden="true">
+  <svg class="dpad" viewBox="0 0 48 48"><circle class="ring" cx="24" cy="24" r="21"/><path class="k u" d="M24 8l6 7H18z"/><path class="k r" d="M40 24l-7 6V18z"/><path class="k d" d="M24 40l-6-7h12z"/><path class="k l" d="M8 24l7-6v12z"/><circle class="ok" cx="24" cy="24" r="4.5"/></svg>
+  <span><b>Browse with your remote</b><i>Use the arrows to look around, <u>OK</u> to open</i></span>
+</div>
+
+<!-- while the screen is resting: the same reminder as a plain line, every so often, until someone presses a button -->
+<p class="rest-hint" id="rest-hint" aria-hidden="true">Press any button on your remote to look around your stay</p>
 
 <p class="date" id="date"></p>
 

@@ -56,6 +56,7 @@
     pool: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M2.5 16c1.6 0 1.6-1.2 3.2-1.2s1.6 1.2 3.2 1.2 1.6-1.2 3.1-1.2 1.6 1.2 3.2 1.2 1.6-1.2 3.2-1.2 1.6 1.2 3.1 1.2"/><path d="M2.5 20c1.6 0 1.6-1.2 3.2-1.2s1.6 1.2 3.2 1.2 1.6-1.2 3.1-1.2 1.6 1.2 3.2 1.2 1.6-1.2 3.2-1.2 1.6 1.2 3.1 1.2"/><path d="M8 13V5.5a2 2 0 0 1 4 0M16 13V5.5a2 2 0 0 0-4 0M8 8.5h8"/></svg>',
     music: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l11-2v13"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/></svg>',
     light: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.6 10.8c.6.5 1 1.2 1 2V16h5.2v-.2c0-.8.4-1.5 1-2A6 6 0 0 0 12 3z"/></svg>',
+    shop: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 8h13l-1 12h-11z"/><path d="M9 8a3 3 0 0 1 6 0"/></svg>',
     play: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M10 8.5v7l5.5-3.5z" fill="currentColor"/></svg>',
     notes: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="4" y="3" width="16" height="18" rx="2.5"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>'
   };
@@ -162,17 +163,29 @@
     $("welcome").textContent = h1;
     $("sub").textContent = sub;
     document.body.classList.toggle("between", S.mode !== "guest" && !st.active);
-    // Step 1 joins the Wi-Fi, step 2 opens the Guest remote (it only works on the Wi-Fi)
-    $("wifi-step").style.display = S.wifi && S.wifi.ssid ? "" : "none";
-    if (S.wifi && S.wifi.ssid) loadSvg($("wifi-qr"), "wifi");
+    // The Wi-Fi code only shows when the network has a password: an open network needs nothing to scan.
+    var needWifi = !!(S.wifi && S.wifi.ssid && S.wifi.password);
+    $("wifi-step").style.display = needWifi ? "" : "none";
+    if (needWifi) loadSvg($("wifi-qr"), "wifi");
+    // With a Guest remote (the house computer) the code opens the remote. Without one (the hosted site)
+    // it opens the property's Concierge, with a call to action that hops and pulses to be noticed.
+    var cta = !S.remote_url;
+    $("phone-chip").classList.toggle("cta-on", cta);
+    $("cta").style.display = cta ? "" : "none";
+    $("phone-what").style.display = cta ? "none" : "";
     loadSvg($("phone-qr"), S.remote_url ? "remote" : "qr");
-    $("phone-what").textContent = S.remote_url ? (S.wifi && S.wifi.ssid ? "2 · " : "") + "Guest remote" : "On your phone";
+    if (cta) {
+      $("cta-offer").textContent = S.concierge_offer ? "+ " + S.concierge_offer : "";
+      $("cta-offer").style.display = S.concierge_offer ? "" : "none";
+    } else {
+      $("phone-what").textContent = (needWifi ? "2 · " : "") + "Guest remote";
+    }
   }
   var svgCache = {};
   function loadSvg(el, what) {
     var key = HOME + what;
     if (svgCache[key]) { el.innerHTML = svgCache[key]; return; }
-    fetch("/api/qr?home=" + encodeURIComponent(HOME) + (what === "wifi" || what === "remote" ? "&what=" + what : "")).then(function (r) {
+    fetch("/api/qr?home=" + encodeURIComponent(HOME) + (what === "wifi" || what === "remote" || what === "whatsapp" || what === "help" || what === "shop" ? "&what=" + what : "")).then(function (r) {
       return r.ok ? r.text() : "";
     }).then(function (t) { svgCache[key] = t; el.innerHTML = t; });
   }
@@ -256,6 +269,7 @@
       return '<div class="k">' + I.stay + esc(S.name) + '</div><div class="small clamp" style="font-size:1.625rem;line-height:2.25rem;color:#fff">' + esc(S.welcome) + "</div>";
     } };
 
+    var hasShop = !!(S.shop && S.shop.items && S.shop.items.length);
     var pills = [{ id: "guide", name: S.mode === "guest" ? "How things work" : "House guide", icon: I.guide, note: g ? g + "" : "" }];
     var localPill = { id: "local", name: "Around here", icon: I.local, note: places ? places + "" : "" };
     var noAC = !S.has_climate && !hasHub;   // no aircon here: the house guide takes that tile
@@ -264,9 +278,22 @@
       out = (noAC ? [] : [climateCard]).concat(places ? [wifiCard, weatherCard, localCard] : [wifiCard, weatherCard]);
       climateCard.w = 1.45; wifiCard.w = 1.5; weatherCard.w = 1.55;
     } else if (st.phase === "open") {
-      wifiCard.w = 1.5; weatherCard.w = 1.6;
-      out = [welcomeCard, wifiCard, noAC ? weatherCard : climateCard].concat(places ? [localCard] : []);
-      if (S.checkout_time) pills.push({ id: "checkout", name: "Check-out", icon: I.checkout, note: t12(S.checkout_time) });
+      // The big blocks are what guests act on: the house guide, the shop and check-out. Wi-Fi and the
+      // weather are small buttons by the apps (the weather is also in the date line at the top).
+      welcomeCard.w = 1.8; guideCard.w = 1.05; localCard.w = 1.3;
+      var shopCard = !hasShop ? null : { id: "shop", w: 1.05, html: function () {
+        var seen = {}, tags = [];
+        S.shop.items.forEach(function (x) { var b = String(x.badge || "").trim(); if (b && !seen[b]) { seen[b] = 1; tags.push(b); } });
+        return '<div class="k">' + I.shop + "Shop</div><div><div class=\"mid\">" + S.shop.items.length + ' items</div><div class="small">' + esc(tags.slice(0, 3).join(" · ") || "Treats and days out") + "</div></div>";
+      } };
+      var coCard = !S.checkout_time ? null : { id: "checkout", w: 1.05, html: function () {
+        return '<div class="k">' + I.checkout + "Check-out</div><div><div class=\"mid\">" + t12(S.checkout_time) + '</div><div class="small">' +
+          (S.whatsapp ? "Late check-out " + money(S.late_checkout_fee) + " · ask us" : "Thanks for staying") + "</div></div>";
+      } };
+      out = [welcomeCard, guideCard].concat(shopCard ? [shopCard] : [], coCard ? [coCard] : [], places ? [localCard] : []);
+      var wxNow = WX && WX.ok && WX.now;
+      pills = [{ id: "wifi", name: "Wi-Fi", icon: I.wifi, note: "" },
+        { id: "weather", name: wxNow ? wxNow.temp + "\u00b0" : "Weather", icon: wxNow ? wx(wxNow.code, wxNow.day) : I.weather, note: "" }];
     } else if (!st.active) {
       out = places ? [welcomeCard, weatherCard, localCard] : [welcomeCard, weatherCard];
     } else if (st.phase === "lastday") {
@@ -283,6 +310,7 @@
       out = places ? [stayCard, wifiCard, climateCard, localCard] : [stayCard, wifiCard, climateCard];
       pills.push({ id: "checkout", name: "Check-out", icon: I.checkout, note: DAYS[d8(st.to).getDay()].slice(0, 3) + " " + t12(S.checkout_time) });
     }
+    if (hasShop && !(S.mode !== "guest" && st.phase === "open")) pills.push({ id: "shop", name: "Shop", icon: I.shop, note: S.shop.items.length + "" });
     if (S.video && S.video.url) pills.push({ id: "video", name: "Welcome video", icon: I.play, note: "" });
     PILLS = pills;
     return out;
@@ -311,9 +339,11 @@
   }
 
   // ---------------------------------------------------------------- apps
-  var PREFER = ["com.netflix.ninja", "com.google.android.youtube.tv", "com.amazon.amazonvideo.livingroom", "com.disney.disneyplus",
-    "au.com.stan.and", "au.net.abc.iview", "com.sbs.ondemand.tv", "com.spotify.tv.android", "com.apple.atve.androidtv.appletv",
-    "au.com.streamotion.ares", "com.cbs.ca", "au.com.seven", "au.com.nine.jumpin", "au.com.tenplay"];
+  // The apps on the home row, in this order, when they are installed on the TV (the page asks the TV).
+  // Irish services first, then the Australian ones from the original couch-tv list.
+  var PREFER = ["com.netflix.ninja", "com.google.android.youtube.tv", "com.google.android.youtube.tvmusic", "com.amazon.amazonvideo.livingroom",
+    "com.disney.disneyplus", "com.twentyfouri.tvbridge.rte", "com.spotify.tv.android", "com.apple.atve.androidtv.appletv",
+    "au.com.stan.and", "au.net.abc.iview", "com.sbs.ondemand.tv", "au.com.streamotion.ares", "com.cbs.ca", "au.com.seven", "au.com.nine.jumpin", "au.com.tenplay"];
   function drawApps() {
     var list = [];
     if (BRAND) {
@@ -323,7 +353,7 @@
         var all = JSON.parse(TVOS.apps());
         list = all.filter(function (a) { return PREFER.indexOf(a.package) >= 0; })
           .sort(function (a, b) { return PREFER.indexOf(a.package) - PREFER.indexOf(b.package); })
-          .slice(0, 6).map(function (a) { return { name: a.label, pkg: a.package, banner: "//tvos.invalid/banner/" + a.package }; });   // banner has no scheme so it follows the page: an http image on the hosted https page is blocked
+          .slice(0, 9).map(function (a) { return { name: a.label, pkg: a.package, banner: "//tvos.invalid/banner/" + a.package }; });   // banner has no scheme so it follows the page: an http image on the hosted https page is blocked
       } catch (e) { list = []; }
     } else {
       list = ["Netflix", "YouTube", "Prime Video", "Disney+", "Spotify"].map(function (n) { return { name: n }; });
@@ -403,6 +433,7 @@
       if (HUB && hubLights().length) h.push({ t: "Lights", k: "lights" });
       return h;
     }
+    if (id === "shop") return ((S.shop && S.shop.items) || []).map(function (x) { return { t: x.name, item: x }; });
     if (id === "local") {
       var l = S.local.map(function (c) { return { t: c.category, items: c.items || [] }; });
       if (S.emergency.length) l.push({ t: "Emergency", emergency: true });
@@ -418,7 +449,8 @@
     }
     return [];
   }
-  var TITLES = { hub: "Smart home", stay: "Your stay", about: "Welcome", wifi: "Wi-Fi", climate: "Climate", guide: "House guide", local: "Around here", checkout: "Check-out", weather: "Weather" };
+  var TITLES = { hub: "Smart home", stay: "Your stay", about: "Welcome", wifi: "Wi-Fi", climate: "Climate", guide: "House guide", local: "Around here", checkout: "Check-out", weather: "Weather", shop: "Shop" };
+  function money(p) { p = +p; return "\u20ac" + (p % 1 ? p.toFixed(2) : p); }
   function openSheet(id) {
     if (id === "weather") id = S.mode === "guest" ? "weather" : "stay";
     var nav = navList(id);
@@ -445,7 +477,7 @@
       return '<div class="item' + (i === sh.sel ? " sel" : "") + (i === sh.navIdx && sh.id !== "climate" && !sh.inMain ? " focus" : "") + '" data-n="' + i + '">' + esc(n.t) + "</div>";
     }).join("");
     if (sh.id === "climate") navHtml += '<p class="climate-note">' + esc(climateNote()) + "</p>";
-    if (sh.id === "wifi" || sh.id === "checkout") navHtml += '<p class="climate-note">' + (sh.id === "wifi" ? "Point your phone's camera at the code to join." : "Thanks for looking after the place.") + "</p>";
+    if (sh.id === "wifi" || sh.id === "checkout" || sh.id === "shop") navHtml += '<p class="climate-note">' + (sh.id === "wifi" ? "Point your phone's camera at the code to join." : sh.id === "shop" ? "From the SOS Stays shop. Scan the code to order on your phone." : "Thanks for looking after the place.") + "</p>";
     $("sheet-nav").innerHTML = navHtml;
     var navEl = $("sheet-nav"), fo = navEl.querySelector(".item.focus") || navEl.querySelector(".item.sel");
     navEl.scrollTop = fo ? Math.max(0, fo.offsetTop - navEl.offsetTop - navEl.clientHeight / 2 + fo.offsetHeight / 2) : 0;
@@ -478,15 +510,24 @@
       return '<div class="panel glass wifi-big"><div class="qr" data-qr="wifi"></div><div><div class="name">Network</div><div class="val">' + esc(S.wifi.ssid) +
         '</div><div class="name">Password</div><div class="val">' + esc(S.wifi.password || "None needed") + "</div></div></div>" +
         '<div class="panel glass" style="display:flex;gap:2rem;align-items:center"><div class="qr" data-qr="qr" style="width:9rem;height:9rem;border-radius:1rem;overflow:hidden;background:#fff;flex:none"></div>' +
-        '<div><h3>On your phone too</h3><p>Once you are on the Wi-Fi, this code opens the house guide and local tips on your phone. Nothing to install.</p></div></div>';
+        '<div><h3>On your phone too</h3><p>' + (S.has_concierge ? "Scan to open your concierge on your phone, with local tips, and get 10% off your next stay." : "Once you are on the Wi-Fi, this code opens the house guide and local tips on your phone. Nothing to install.") + '</p></div></div>';
     }
     if (sh.id === "climate") return zonesHtml();
     if (sh.id === "hub") return hubMain();
     if (sh.id === "checkout") {
       var steps = (S.checkout.steps || []).map(function (x) { return "<li>" + esc(x) + "</li>"; }).join("");
       var day = st.phase === "lastday" ? "Today" : st.to ? DAYS[d8(st.to).getDay()] : "";
-      return '<div class="panel glass">' + (day ? '<p class="meta">' + day + "</p>" : "") + '<h3>Check-out by ' + t12(S.checkout_time) + "</h3>" + (steps ? "<ol>" + steps + "</ol>" : "") + "</div>" +
+      var late = S.whatsapp ? '<div class="panel glass qr-side late"><div class="qr" data-qr="whatsapp"></div><div><h3>Need a little longer?</h3><p>Late check-out is ' +
+        money(S.late_checkout_fee) + ", subject to availability. Scan to message us on WhatsApp, check it is free and pay.</p></div></div>" : "";
+      return '<div class="panel glass">' + (day ? '<p class="meta">' + day + "</p>" : "") + '<h3>Check-out by ' + t12(S.checkout_time) + "</h3>" + (steps ? "<ol>" + steps + "</ol>" : "") + "</div>" + late +
         '<div class="panel glass"><p class="lede">Safe travels' + (st.guest ? ", " + esc(st.guest) : "") + ". We hope you come back." + "</p>" + (S.host ? '<p class="meta">' + esc(S.host) + "</p>" : "") + "</div>";
+    }
+    if (sh.id === "shop") {
+      var it = n.item || {};
+      var pic = it.image ? '<div class="photo-panel shop-photo" style="background-image:url(' + esc(it.image + "?w=1100&h=560&fit=crop&auto=format") + ')"><span>' + esc(it.badge || "") + "</span></div>" : "";
+      return pic + '<div class="panel glass shop-item"><h3>' + esc(it.name || "") + "</h3>" + (it.tagline ? '<p class="meta">' + esc(it.tagline) + "</p>" : "") +
+        '<div class="shop-price"><b>' + money(it.price) + "</b><i>" + esc(it.unit || "") + "</i></div>" + (it.shortDescription ? "<p>" + esc(it.shortDescription) + "</p>" : "") + "</div>" +
+        '<div class="panel glass qr-side"><div class="qr" data-qr="shop"></div><div><h3>Order on your phone</h3><p>Scan to see this and the rest of the shop at sosstays.com/shop.</p></div></div>';
     }
     if (sh.id === "weather") {
       return '<div class="panel glass"><h3>' + esc(WX && WX.place || "") + '</h3><p class="meta">The next few days</p>' + fcHtml(forecastDays(null, null, 7), true) + "</div>";
@@ -514,7 +555,9 @@
       if (n.k === "weather") return '<div class="panel glass"><h3>Your stay in ' + esc(WX && WX.place || "") + "</h3>" + fcHtml(forecastDays(st.from || null, st.to || null, 7).length ? forecastDays(st.from || null, st.to || null, 7) : forecastDays(null, null, 5), true) + "</div>";
       if (n.k === "help") return '<div class="panel glass places">' + S.emergency.map(function (e) {
         return '<div class="pl"><b>' + esc(e.phone || "") + "</b><p>" + esc(e.name) + "</p></div>";
-      }).join("") + "</div>" + (S.host ? '<div class="panel glass"><p>For anything about the house, message ' + esc(S.host) + " through the app you booked with.</p></div>" : "");
+      }).join("") + "</div>" + (S.whatsapp
+        ? '<div class="panel glass qr-side"><div class="qr" data-qr="help"></div><div><h3>Message us on WhatsApp</h3><p>A question, a problem, or something you need? Scan the code to message us.</p></div></div>'
+        : S.host ? '<div class="panel glass"><p>For anything about the house, message ' + esc(S.host) + " through the app you booked with.</p></div>" : "");
     }
     return "";
   }
@@ -652,16 +695,19 @@
   function awake() {
     var was = document.body.classList.contains("rest");
     document.body.classList.remove("rest");
+    if (was) document.body.classList.add("hint");   // someone new at the TV: show how to browse again
     clearTimeout(restT);
-    restT = setTimeout(function () { if (!sheet) document.body.classList.add("rest"); }, REST_MS);
+    restT = setTimeout(function () { if (!sheet && !PARTY) document.body.classList.add("rest"); }, REST_MS);
     return was;
   }
   // the couch-tv TV app keeps BACK for itself and calls tv.back() instead
-  window.tv = { back: function () { if (VID) { stopVideo(); return; } if (awake()) return; if (sheet) closeSheet(); } };
+  window.tv = { back: function () { if (PARTY) { closeParty(); return; } if (VID) { stopVideo(); return; } if (awake()) return; if (sheet) closeSheet(); } };
   function onKey(k) {
     document.body.classList.remove("mouse");
+    if (PARTY) { if (k === "ok" || k === "back") closeParty(); return; }
     if (VID) { videoKey(k); return; }
     if (awake()) return;   // the first press only wakes the screen
+    if (k !== "back") document.body.classList.remove("hint");   // they have found the remote: hide the browse prompt
     if (sheet) sheetKey(k);
     else if (k !== "back") homeKey(k);
   }
@@ -696,6 +742,7 @@
   document.addEventListener("click", function (e) {
     var t = e.target.closest ? e.target : null;
     if (!t) return;
+    if (PARTY) { closeParty(); return; }
     if (VID) { videoKey("ok"); return; }
     var card = t.closest("[data-i]"), app = t.closest("[data-a]"), nav = t.closest("[data-n]"), zone = t.closest("[data-z]");
     if (sheet && !t.closest(".sheet-in")) { closeSheet(); return; }
@@ -755,6 +802,7 @@
     try { v.pause(); v.removeAttribute("src"); v.load(); } catch (e) {}
     if (box.parentNode) box.parentNode.removeChild(box);
     awake();
+    setTimeout(maybeCelebrate, 700);   // a host's note comes after the welcome video
   }
   function videoKey(k) {
     if (k === "ok" && VID.quiet) {
@@ -770,6 +818,87 @@
     if (QS.video === "1" || every === "always" || (every === "day" && !videoSeen())) playVideo(false);
   }
 
+  // ---------------------------------------------------------------- celebration pop-up
+  // S.celebration = {id, occasion, headline, note, name}: a host's note and wishes from the Guest welcome in
+  // Sanity. It pops up once with balloons, hearts or confetti; OK (or Back) closes it for good on this TV.
+  var PARTY = null;
+  var CONFETTI = ["#e6d3a3", "#ef6f6c", "#7cc6c0", "#b9a6e6", "#f7f3e8", "#9bbf9b", "#f4a259"], GOLD = ["#e6d3a3", "#f7f3e8", "#f2c6c2", "#d9b36c", "#ffffff"];
+  var celebratedHere = {};   // in case the TV's storage is unavailable: not again until the page reloads
+  function celebrationSeen(id, set) {
+    var key = "guest-tv-celebration";
+    if (set) celebratedHere[id] = 1;
+    try { if (set) localStorage.setItem(key, id); return localStorage.getItem(key) === id || !!celebratedHere[id]; } catch (e) { return !!celebratedHere[id]; }
+  }
+  function partyHeadline(c) {
+    var n = c.name ? ", " + c.name : "";
+    return c.occasion === "birthday" ? "Happy Birthday" + n + "!" : c.occasion === "anniversary" ? "Happy Anniversary" + n + "!"
+      : c.occasion === "wedding" ? "Congratulations" + n + "!" : c.occasion === "celebration" ? "Celebrating with you" + n + "!" : "A note for you" + n;
+  }
+  function partyFx(occ) {
+    var out = "", i, rnd = function (a, b) { return Math.round((a + Math.random() * (b - a)) * 10) / 10; };
+    if (occ === "birthday" || occ === "celebration") {
+      for (i = 0; i < 9; i++) out += '<i class="balloon" style="left:' + (4 + i * 11 + rnd(-3, 3)) + "%;background:" + CONFETTI[i % CONFETTI.length] + ";animation-delay:" + (-i * 1.3) + "s," + (-i * 0.7) + "s;animation-duration:" + rnd(9, 14) + "s," + rnd(3, 4.5) + 's"></i>';
+    } else if (occ === "anniversary" || occ === "wedding") {
+      for (i = 0; i < 12; i++) out += '<i class="heart" style="left:' + (3 + i * 8 + rnd(-2, 2)) + "%;animation-delay:" + (-i * 0.9) + "s," + (-i * 0.5) + "s;animation-duration:" + rnd(8, 13) + "s," + rnd(2.6, 4) + 's"><svg viewBox="0 0 24 24"><path fill="' + GOLD[i % 3] + '" d="M12 21s-7.5-4.6-9.6-9.2C1 8.5 2.8 5 6.2 5c2.1 0 3.8 1.2 5.8 3.4C14 6.2 15.700 5 17.800 5c3.400 0 5.200 3.500 3.800 6.800C19.500 16.400 12 21 12 21z"/></svg></i>';
+    } else {
+      for (i = 0; i < 10; i++) out += '<i class="spark" style="left:' + rnd(8, 92) + "%;top:" + rnd(10, 85) + "%;animation-delay:" + rnd(0, 2.6) + 's"></i>';
+    }
+    return out;
+  }
+  function startConfetti(canvas, occ) {
+    if (OLD || !canvas.getContext || !window.requestAnimationFrame) return;
+    var ctx = canvas.getContext("2d"), W = canvas.width = window.innerWidth, H = canvas.height = window.innerHeight, ps = [], t0 = Date.now(), lastSpawn = 0;
+    var colors = occ === "anniversary" || occ === "wedding" ? GOLD : CONFETTI, size = H / 95;
+    function spawn(x, y, vx, vy) {
+      if (ps.length > 230) return;
+      ps.push({ x: x, y: y, vx: vx, vy: vy, w: size * (0.7 + Math.random() * 0.9), h: size * (1.3 + Math.random() * 1.3), r: Math.random() * 6.28, vr: (Math.random() - 0.5) * 0.35, c: colors[(Math.random() * colors.length) | 0] });
+    }
+    var burst = function () {
+      for (var i = 0; i < 70; i++) spawn(W * (0.2 + Math.random() * 0.6), -10, (Math.random() - 0.5) * 6, 2 + Math.random() * 5);
+      for (var j = 0; j < 45; j++) { spawn(0, H * 0.75, 6 + Math.random() * 11, -(9 + Math.random() * 13)); spawn(W, H * 0.75, -(6 + Math.random() * 11), -(9 + Math.random() * 13)); }
+    };
+    burst();
+    (function frame() {
+      if (!PARTY) return;
+      var now = Date.now();
+      if (now - t0 > 4500 && now - t0 < 4600 && !PARTY.again) { PARTY.again = 1; burst(); }
+      if (now - lastSpawn > 140) { lastSpawn = now; for (var k = 0; k < 3; k++) spawn(Math.random() * W, -10, (Math.random() - 0.5) * 3, 2 + Math.random() * 3); }
+      ctx.clearRect(0, 0, W, H);
+      for (var i = ps.length - 1; i >= 0; i--) {
+        var p = ps[i];
+        p.vy += 0.16; p.vx *= 0.992; p.x += p.vx; p.y += p.vy; p.r += p.vr;
+        if (p.y > H + 30) { ps.splice(i, 1); continue; }
+        ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.r); ctx.fillStyle = p.c; ctx.fillRect(-p.w / 2, -p.h / 2, p.w, p.h); ctx.restore();
+      }
+      PARTY.raf = window.requestAnimationFrame(frame);
+    })();
+  }
+  function showParty(c) {
+    if (PARTY || !c) return;
+    var occ = c.occasion || "note", box = document.createElement("div");
+    box.className = "party occ-" + occ;
+    box.innerHTML = '<canvas class="party-canvas"></canvas><div class="party-fx">' + partyFx(occ) + '</div><div class="party-card"><p class="party-eyebrow">' +
+      esc("A little something from " + (S.host || "your host")) + "</p><h2>" + esc(c.headline || partyHeadline(c)) + "</h2>" +
+      (c.note ? '<p class="party-note">' + esc(c.note).replace(/\n/g, "<br>") + "</p>" : "") + '<p class="party-hint">Press <b>OK</b> to continue</p></div>';
+    document.body.appendChild(box);
+    PARTY = { box: box, c: c, raf: 0 };
+    clearTimeout(restT); document.body.classList.remove("rest");
+    setTimeout(function () { if (box.parentNode) box.classList.add("on"); }, 30);
+    startConfetti(box.querySelector("canvas"), occ);
+  }
+  function closeParty() {
+    if (!PARTY) return;
+    var box = PARTY.box, c = PARTY.c;
+    if (PARTY.raf && window.cancelAnimationFrame) window.cancelAnimationFrame(PARTY.raf);
+    PARTY = null;
+    if (c && !c.test) celebrationSeen(c.id, true);   // seen: it does not come back for this guest
+    box.classList.remove("on");
+    setTimeout(function () { if (box.parentNode) box.parentNode.removeChild(box); }, 600);
+    awake();
+  }
+  function celebrationDue() { return !!(S && S.celebration && !PARTY && !VID && !sheet && !celebrationSeen(S.celebration.id)); }
+  function maybeCelebrate() { if (celebrationDue()) showParty(S.celebration); }
+
   // ---------------------------------------------------------------- data
   function refreshState() {
     if (BRAND) api("tv/apps").then(function (r) { BRAND_APPS = r.apps || []; if (S && !sheet) drawApps(); }, function () {});
@@ -784,6 +913,7 @@
       if (!sheet) drawCards();
       drawApps();
       if ((newVideo || newStay) && !sheet) autoVideo();
+      if (celebrationDue()) setTimeout(maybeCelebrate, 1500);   // after the welcome video, if there is one (see stopVideo)
     });
   }
   function refreshWeather() {
@@ -850,7 +980,12 @@
     fakeGaps();
   }
 
-  refreshState().then(function () { refreshAircon(); refreshHub(); });
+  refreshState().then(function () {
+    refreshAircon(); refreshHub();
+    // ?party=birthday (or anniversary, wedding, celebration, note) previews the pop-up; it is never marked as seen
+    if (QS.party) setTimeout(function () { showParty({ id: "test", test: true, occasion: QS.party, name: "Sarah", note: "We hope you have a wonderful stay with us.\nThere is a little treat waiting for you in the kitchen." }); }, 800);
+  });
+  document.body.classList.add("hint");
   awake();
   document.addEventListener("mousemove", awake);
   refreshWeather();
