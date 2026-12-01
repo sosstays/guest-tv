@@ -139,6 +139,7 @@ async function state(id: string, origin: string) {
     const early = cg.from === nowL.date && nowL.time < String(h.checkin || "15:00").slice(0, 5);
     if (!early) celebration = { id: cg._id, occasion: cg.occasion || "note", headline: cg.wishHeadline || "", note: cg.hostNote || "" };
   }
+  if (!celebration && h.demo_celebration) celebration = h.demo_celebration;   // a fixed note in home.json, to try the pop-up without Sanity
   const stay = { phase: "open", guest: (tv.guest && tv.guest.guestName) || booked.name, active: true,
     since: (tv.guest && tv.guest.guestName ? tv.guest.from : booked.since) || "" };
   return {

@@ -983,7 +983,7 @@
   refreshState().then(function () {
     refreshAircon(); refreshHub();
     // ?party=birthday (or anniversary, wedding, celebration, note) previews the pop-up; it is never marked as seen
-    if (QS.party) setTimeout(function () { showParty({ id: "test", test: true, occasion: QS.party, name: "Sarah", note: "We hope you have a wonderful stay with us.\nThere is a little treat waiting for you in the kitchen." }); }, 800);
+    if (QS.party) setTimeout(function () { showParty({ id: "test", test: true, occasion: QS.party, name: (S.stay && S.stay.guest) || "Sarah", note: "We hope you have a wonderful stay with us.\nThere is a little treat waiting for you in the kitchen." }); }, 800);
   });
   document.body.classList.add("hint");
   awake();
