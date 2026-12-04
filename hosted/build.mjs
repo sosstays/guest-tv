@@ -42,6 +42,8 @@ await mkdir(join(dist, "p"), { recursive: true });
 for (const f of ["tv.css", "tv.js"]) await cp(join(web, f), join(dist, "tv", f));
 await cp(join(web, "index.html"), join(dist, "tv", "index.html"));
 await cp(join(web, "phone.html"), join(dist, "p", "index.html"));
+await mkdir(join(dist, "stats"), { recursive: true });
+await cp(join(web, "stats.html"), join(dist, "stats", "index.html"));
 for (const d of ["fonts", "brand"]) {
   await cp(join(web, d), join(dist, "tv", d), { recursive: true });
   await cp(join(web, d), join(dist, "p", d), { recursive: true });

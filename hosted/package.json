@@ -2,7 +2,14 @@
   "name": "guest-tv-hosted",
   "private": true,
   "type": "module",
-  "scripts": { "build": "node build.mjs" },
-  "dependencies": { "qrcode": "^1.5.4" },
-  "devDependencies": { "@netlify/functions": "^5.0.0" }
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "@netlify/blobs": "^11.1.12",
+    "qrcode": "^1.5.4"
+  },
+  "devDependencies": {
+    "@netlify/functions": "^5.0.0"
+  }
 }

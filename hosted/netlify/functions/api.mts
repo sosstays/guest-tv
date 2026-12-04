@@ -4,6 +4,7 @@
 // No TV control, no Guest remote and no agent here: those need the house computer.
 import type { Config, Context } from "@netlify/functions";
 import QRCode from "qrcode";
+import { getStore } from "@netlify/blobs";
 import { HOMES, SETTINGS } from "../../lib/homes.generated.mjs";
 import { PROPERTY, overlay, toHome } from "../../lib/sanity-map.mjs";
 import { currentBooking, fetchBookings, firstName, localNow } from "../../lib/uplisting.mjs";
@@ -194,6 +195,17 @@ function wifiQr(w: Json) {
   return `WIFI:T:WPA;S:${esc(w.ssid)};P:${esc(w.password)};;`;
 }
 
+// ---- usage counts: per TV and day, {event: count}. Anonymous: no guest names, no booking data.
+const usageMem = new Map<string, any>();   // used when Netlify Blobs is not there (the local preview)
+async function usageGet(key: string): Promise<any> {
+  try { return await getStore({ name: "usage", consistency: "strong" }).get(key, { type: "json" }); } catch { return usageMem.get(key) || null; }
+}
+async function usageSet(key: string, val: any) {
+  try { await getStore({ name: "usage", consistency: "strong" }).setJSON(key, val); } catch { usageMem.set(key, val); }
+}
+const EVENT_NAME = /^[a-z]{2,12}(:[^\r\n<>]{1,60})?$/;
+function dayBack(from: string, n: number) { const d = new Date(from + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() - n); return d.toISOString().slice(0, 10); }
+
 const json = (body: any, status = 200, maxAge = 0) => new Response(JSON.stringify(body), {
   status, headers: { "Content-Type": "application/json", "Cache-Control": maxAge ? `public, max-age=${maxAge}` : "no-store" },
 });
@@ -233,6 +245,44 @@ export default async (req: Request, _context: Context) => {
   if (path === "/api/log") {   // the TV page reports its own script errors here (TVs have no console to look at)
     if (req.method === "POST") console.log("tv page:", (await req.text()).slice(0, 600));
     return json({ ok: true });
+  }
+  if (path === "/api/event") {   // the TV page reports counts of what guests opened (batched, anonymous)
+    const base = (HOMES as Json)[id];
+    if (req.method !== "POST" || !base) return json({ ok: false }, base ? 405 : 404);
+    let body: Json = {};
+    try { body = JSON.parse((await req.text()).slice(0, 8000)); } catch { return json({ ok: false }, 400); }
+    const ev = body && typeof body.e === "object" && body.e ? body.e : {};
+    const key = `${id}/${todayIn(base.home.weather?.tz || "Europe/Dublin")}`;
+    const doc = (await usageGet(key)) || { n: {} };
+    let kept = 0;
+    for (const [name, c] of Object.entries(ev).slice(0, 40)) {
+      const n = Math.max(1, Math.min(100, Math.floor(Number(c)) || 0));
+      if (!EVENT_NAME.test(name) || !n) continue;
+      if (!(name in doc.n) && Object.keys(doc.n).length >= 150) continue;   // a day never holds more than 150 kinds
+      doc.n[name] = (doc.n[name] || 0) + n; kept++;
+    }
+    doc.last = new Date().toISOString();
+    if (kept) await usageSet(key, doc);
+    return json({ ok: true, kept });
+  }
+  if (path === "/api/stats") {   // the numbers for /stats/: needs the STATS_KEY set in Netlify
+    const want = Netlify.env.get("STATS_KEY") || "";
+    const got = req.headers.get("x-stats-key") || "";
+    if (!want) return json({ error: "STATS_KEY is not set" }, 403);
+    if (got.length !== want.length || got !== want) return json({ error: "wrong key" }, 401);
+    const days = Math.max(1, Math.min(60, Number(url.searchParams.get("days")) || 14));
+    const today = todayIn("Europe/Dublin");
+    const out: Json[] = [];
+    for (const [hid, x] of Object.entries(HOMES as Json) as [string, any][]) {
+      const label = [x.home.name, x.home.room].filter(Boolean).join(" · ") || hid;
+      const rows = await Promise.all(Array.from({ length: days }, async (_, i) => {
+        const day = dayBack(today, i);
+        const d = await usageGet(`${hid}/${day}`);
+        return { day, n: (d && d.n) || {}, last: (d && d.last) || null };
+      }));
+      if (rows.some((r) => r.last)) out.push({ id: hid, label, days: rows });
+    }
+    return json({ today, days, homes: out });
   }
   if (req.method !== "GET") return json({ ok: false, error: "This screen is read only. Change it in Sanity." }, 405);
 

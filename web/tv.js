@@ -37,6 +37,24 @@
     var o = body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {};
     return fetch(url, o).then(function (r) { return r.json(); });
   }
+  // ---- usage counts: anonymous, batched. Counts of what was opened, never who or what was said. ?notrack=1 turns it off.
+  var UQ = {}, uT = 0, NOTRACK = !!QS.notrack || !!QS.party;
+  function track(name, detail) {
+    if (NOTRACK) return;
+    var k = detail ? name + ":" + String(detail).replace(/[\r\n<>]/g, " ").trim().slice(0, 60) : name;
+    UQ[k] = (UQ[k] || 0) + 1;
+    if (!uT) uT = setTimeout(flushTrack, 20000);
+  }
+  function flushTrack() {
+    clearTimeout(uT); uT = 0;
+    var any = false, k;
+    for (k in UQ) { any = true; break; }
+    if (!any || !HOME) return;
+    var body = JSON.stringify({ e: UQ }); UQ = {};
+    try { fetch("/api/event?home=" + encodeURIComponent(HOME), { method: "POST", headers: { "Content-Type": "application/json" }, body: body, keepalive: true }).catch(function () {}); } catch (e) {}
+  }
+  document.addEventListener("visibilitychange", function () { if (document.hidden) flushTrack(); });
+  window.addEventListener("pagehide", flushTrack);
   function esc(s) {
     return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
       return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
@@ -394,6 +412,7 @@
     if (!a) return;
     if (a.sheet === "video") { playVideo(true); return; }
     if (a.sheet) { openSheet(a.sheet); return; }
+    track("app", a.name);
     if (TVOS && TVOS.launch && a.pkg) { TVOS.launch(a.pkg); return; }
     if (BRAND && a.app) {
       toast("Opening " + a.name);
@@ -453,6 +472,7 @@
   function money(p) { p = +p; return "\u20ac" + (p % 1 ? p.toFixed(2) : p); }
   function openSheet(id) {
     if (id === "weather") id = S.mode === "guest" ? "weather" : "stay";
+    track("open", id);
     var nav = navList(id);
     var first = 0;
     while (nav[first] && nav[first].group) first++;
@@ -471,7 +491,9 @@
     paintFocus();
   }
   function drawSheet() {
-    var sh = sheet, navHtml = "<h2>" + esc(S.mode === "guest" && sh.id === "climate" ? "Your room" : S.mode === "guest" && sh.id === "guide" ? "How things work" : TITLES[sh.id] || "") + "</h2>";
+    var sh = sheet;
+    if (/^(shop|guide|local|stay|about)$/.test(sh.id) && sh.nav[sh.sel] && sh._ts !== sh.sel) { sh._ts = sh.sel; track(sh.id, sh.nav[sh.sel].t); }
+    var navHtml = "<h2>" + esc(S.mode === "guest" && sh.id === "climate" ? "Your room" : S.mode === "guest" && sh.id === "guide" ? "How things work" : TITLES[sh.id] || "") + "</h2>";
     navHtml += sh.nav.map(function (n, i) {
       if (n.group) return '<div class="group">' + esc(n.group) + "</div>";
       return '<div class="item' + (i === sh.sel ? " sel" : "") + (i === sh.navIdx && sh.id !== "climate" && !sh.inMain ? " focus" : "") + '" data-n="' + i + '">' + esc(n.t) + "</div>";
@@ -695,9 +717,9 @@
   function awake() {
     var was = document.body.classList.contains("rest");
     document.body.classList.remove("rest");
-    if (was) document.body.classList.add("hint");   // someone new at the TV: show how to browse again
+    if (was) { document.body.classList.add("hint"); track("wake"); }   // someone new at the TV: show how to browse again
     clearTimeout(restT);
-    restT = setTimeout(function () { if (!sheet && !PARTY) document.body.classList.add("rest"); }, REST_MS);
+    restT = setTimeout(function () { if (!sheet && !PARTY) { document.body.classList.add("rest"); flushTrack(); } }, REST_MS);
     return was;
   }
   // the couch-tv TV app keeps BACK for itself and calls tv.back() instead
@@ -707,6 +729,7 @@
     if (PARTY) { if (k === "ok" || k === "back") closeParty(); return; }
     if (VID) { videoKey(k); return; }
     if (awake()) return;   // the first press only wakes the screen
+    track("press");
     if (k !== "back") document.body.classList.remove("hint");   // they have found the remote: hide the browse prompt
     if (sheet) sheetKey(k);
     else if (k !== "back") homeKey(k);
@@ -791,7 +814,7 @@
       var q = v.play();
       if (q && q.catch) q.catch(function () { stopVideo(); if (asked) toast("The video did not play"); });
     });
-    videoSeen(true);
+    videoSeen(true); track("video", "play");
     clearTimeout(restT); document.body.classList.remove("rest");
     setTimeout(function () { if (box.parentNode) box.classList.add("on"); }, 30);
   }
@@ -810,7 +833,7 @@
       VID.box.querySelector(".vid-hint").innerHTML = "<b>OK</b> or <b>Back</b> to skip";
       return;
     }
-    if (k === "ok" || k === "back") stopVideo();
+    if (k === "ok" || k === "back") { track("video", "skip"); stopVideo(); }
   }
   function autoVideo() {
     if (!S.video || !S.video.url || QS.video === "0") return;
@@ -882,6 +905,7 @@
       (c.note ? '<p class="party-note">' + esc(c.note).replace(/\n/g, "<br>") + "</p>" : "") + '<p class="party-hint">Press <b>OK</b> to continue</p></div>';
     document.body.appendChild(box);
     PARTY = { box: box, c: c, raf: 0 };
+    track("popup", "shown");
     clearTimeout(restT); document.body.classList.remove("rest");
     setTimeout(function () { if (box.parentNode) box.classList.add("on"); }, 30);
     startConfetti(box.querySelector("canvas"), occ);
@@ -891,7 +915,7 @@
     var box = PARTY.box, c = PARTY.c;
     if (PARTY.raf && window.cancelAnimationFrame) window.cancelAnimationFrame(PARTY.raf);
     PARTY = null;
-    if (c && !c.test) celebrationSeen(c.id, true);   // seen: it does not come back for this guest
+    if (c && !c.test) { celebrationSeen(c.id, true); track("popup", "ok"); }   // seen: it does not come back for this guest
     box.classList.remove("on");
     setTimeout(function () { if (box.parentNode) box.parentNode.removeChild(box); }, 600);
     awake();
@@ -986,6 +1010,7 @@
     if (QS.party) setTimeout(function () { showParty({ id: "test", test: true, occasion: QS.party, name: (S.stay && S.stay.guest) || "Sarah", note: "We hope you have a wonderful stay with us.\nThere is a little treat waiting for you in the kitchen." }); }, 800);
   });
   document.body.classList.add("hint");
+  track("load");
   awake();
   document.addEventListener("mousemove", awake);
   refreshWeather();

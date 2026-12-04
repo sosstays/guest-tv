@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Guest TV usage</title>
+<style>
+:root { --bg:#f6f5f0; --card:#fff; --ink:#1d241c; --mute:#6b7469; --line:#e3e1d8; --acc:#3f6b4a; --bar:#9fbfa5; }
+@media (prefers-color-scheme: dark) { :root { --bg:#10150f; --card:#192018; --ink:#eef1ea; --mute:#9aa596; --line:#283226; --acc:#8fcb9d; --bar:#3f6b4a; } }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; }
+main { max-width:960px; margin:0 auto; padding:24px 16px 64px; }
+h1 { font-size:1.5rem; margin:0 0 4px; } .sub { color:var(--mute); margin:0 0 20px; }
+.bar { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:20px; }
+button, select { font:inherit; padding:6px 14px; border-radius:999px; border:1px solid var(--line); background:var(--card); color:var(--ink); cursor:pointer; }
+button.on { background:var(--acc); color:#fff; border-color:var(--acc); }
+.home { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:20px; margin-bottom:20px; }
+.home h2 { margin:0 0 2px; font-size:1.2rem; } .seen { color:var(--mute); font-size:.9rem; margin-bottom:14px; }
+.tiles { display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:10px; margin-bottom:16px; }
+.tile { border:1px solid var(--line); border-radius:12px; padding:10px 12px; } .tile b { display:block; font-size:1.6rem; line-height:1.2; } .tile span { color:var(--mute); font-size:.85rem; }
+.days { display:flex; align-items:flex-end; gap:3px; height:64px; margin-bottom:4px; } .days i { flex:1; background:var(--bar); border-radius:3px 3px 0 0; min-height:2px; }
+.dlab { display:flex; justify-content:space-between; color:var(--mute); font-size:.75rem; margin-bottom:16px; }
+.grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:16px; }
+.grid h3 { font-size:.8rem; text-transform:uppercase; letter-spacing:.06em; color:var(--mute); margin:0 0 6px; }
+.row { display:flex; justify-content:space-between; gap:10px; padding:5px 0; border-bottom:1px solid var(--line); font-size:.95rem; } .row:last-child { border:0; } .row b { font-variant-numeric:tabular-nums; }
+.none { color:var(--mute); font-size:.9rem; } .msg { padding:40px 0; text-align:center; color:var(--mute); }
+input { font:inherit; padding:8px 12px; border-radius:10px; border:1px solid var(--line); background:var(--card); color:var(--ink); width:100%; max-width:360px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Guest TV usage</h1>
+  <p class="sub">What guests open on each TV. Counts only: no names, no booking details.</p>
+  <div class="bar" id="bar" hidden>
+    <button data-d="7">7 days</button><button data-d="14" class="on">14 days</button><button data-d="30">30 days</button>
+  </div>
+  <div id="out"><p class="msg">Loading…</p></div>
+</main>
+<script>
+(function () {
+  var out = document.getElementById("out"), bar = document.getElementById("bar"), days = 14, key = "";
+  try { var m = /[#&]k=([^&]+)/.exec(location.hash); if (m) { key = decodeURIComponent(m[1]); try { localStorage.setItem("gtv-stats-key", key); } catch (e) {} history.replaceState(null, "", location.pathname); } } catch (e) {}
+  if (!key) { try { key = localStorage.getItem("gtv-stats-key") || ""; } catch (e) {} }
+  function esc(s) { return String(s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
+  var SHEET = { stay: "Your stay / Welcome", about: "Welcome", wifi: "Wi-Fi", climate: "Climate", guide: "House guide", local: "Around here", checkout: "Check-out", weather: "Weather", shop: "Shop", hub: "Smart home" };
+  function ask() {
+    out.innerHTML = '<p class="msg">Enter the stats key<br><br><input id="k" type="password" autocomplete="off" placeholder="Stats key"><br><br><button id="go">Open</button></p>';
+    document.getElementById("go").onclick = function () { key = document.getElementById("k").value.trim(); try { localStorage.setItem("gtv-stats-key", key); } catch (e) {} load(); };
+  }
+  function sum(h, test) { var o = {}; h.days.forEach(function (d) { for (var k in d.n) if (test(k)) o[k] = (o[k] || 0) + d.n[k]; }); return o; }
+  function list(title, o, strip, nameMap) {
+    var arr = Object.keys(o).map(function (k) { return [k, o[k]]; }).sort(function (a, b) { return b[1] - a[1]; }).slice(0, 8);
+    var rows = arr.length ? arr.map(function (r) { var n = r[0].slice(strip); return '<div class="row"><span>' + esc(nameMap && nameMap[n] || n) + "</span><b>" + r[1] + "</b></div>"; }).join("") : '<div class="none">Nothing yet</div>';
+    return "<div><h3>" + title + "</h3>" + rows + "</div>";
+  }
+  function one(h) {
+    var tot = function (k) { return h.days.reduce(function (a, d) { return a + (d.n[k] || 0); }, 0); };
+    var wakes = tot("wake"), press = tot("press"), loads = tot("load");
+    var active = h.days.filter(function (d) { return (d.n.press || 0) > 0; }).length;
+    var last = h.days.map(function (d) { return d.last; }).filter(Boolean).sort().pop();
+    var max = Math.max.apply(null, h.days.map(function (d) { return d.n.press || 0; }).concat(1));
+    var bars = h.days.slice().reverse().map(function (d) { return '<i title="' + d.day + ": " + (d.n.press || 0) + ' presses" style="height:' + Math.max(3, Math.round((d.n.press || 0) / max * 100)) + '%"></i>'; }).join("");
+    var first = h.days[h.days.length - 1].day.slice(5), lastd = h.days[0].day.slice(5);
+    var pop = tot("popup:shown"), ok = tot("popup:ok"), vp = tot("video:play"), vs = tot("video:skip");
+    var extra = (pop ? "Pop-up shown " + pop + ", dismissed " + ok + ". " : "") + (vp ? "Welcome video played " + vp + ", skipped " + vs + "." : "");
+    return '<section class="home"><h2>' + esc(h.label) + '</h2><div class="seen">Last activity: ' + (last ? new Date(last).toLocaleString() : "none") + "</div>" +
+      '<div class="tiles"><div class="tile"><b>' + wakes + "</b><span>times switched on</span></div><div class=\"tile\"><b>" + press + "</b><span>button presses</span></div>" +
+      '<div class="tile"><b>' + active + '</b><span>days with use</span></div><div class="tile"><b>' + loads + "</b><span>page loads</span></div></div>" +
+      '<div class="days">' + bars + '</div><div class="dlab"><span>' + first + "</span><span>presses per day</span><span>" + lastd + "</span></div>" +
+      '<div class="grid">' + list("Sections opened", sum(h, function (k) { return k.indexOf("open:") === 0; }), 5, SHEET) +
+      list("Shop items viewed", sum(h, function (k) { return k.indexOf("shop:") === 0; }), 5) +
+      list("House guide topics", sum(h, function (k) { return k.indexOf("guide:") === 0; }), 6) +
+      list("Around here", sum(h, function (k) { return k.indexOf("local:") === 0; }), 6) +
+      list("Apps launched", sum(h, function (k) { return k.indexOf("app:") === 0; }), 4) +
+      list("Stay and help pages", sum(h, function (k) { return k.indexOf("stay:") === 0 || k.indexOf("about:") === 0; }), 0) + "</div>" +
+      (extra ? '<p class="seen" style="margin:14px 0 0">' + esc(extra) + "</p>" : "") + "</section>";
+  }
+  function load() {
+    if (!key) { bar.hidden = true; return ask(); }
+    out.innerHTML = '<p class="msg">Loading…</p>';
+    fetch("/api/stats?days=" + days, { headers: { "x-stats-key": key } }).then(function (r) {
+      if (r.status === 401) { try { localStorage.removeItem("gtv-stats-key"); } catch (e) {} key = ""; bar.hidden = true; return ask(); }
+      return r.json().then(function (d) {
+        if (d.error) { out.innerHTML = '<p class="msg">' + esc(d.error) + "</p>"; return; }
+        bar.hidden = false;
+        out.innerHTML = d.homes.length ? d.homes.map(one).join("") : '<p class="msg">No usage recorded yet. It starts counting when a TV is used.</p>';
+      });
+    }).catch(function () { out.innerHTML = '<p class="msg">Could not load the numbers.</p>'; });
+  }
+  bar.addEventListener("click", function (e) { var b = e.target.closest("button"); if (!b) return; days = +b.getAttribute("data-d"); [].forEach.call(bar.children, function (x) { x.classList.toggle("on", x === b); }); load(); });
+  load();
+})();
+</script>
+</body>
+</html>
